@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monitoring Kualitas Air</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<style>
+:root{
+  --bg:#EEF3F4; --card:#FFFFFF; --ink:#12303B; --mute:#5E7681; --line:#D5E0E3;
+  --green:#2F8F67; --amber:#B9770E; --coral:#C4493D;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --bg:#0E1D23; --card:#152A32; --ink:#E4F0F2; --mute:#8CA6AF; --line:#25414B;
+    --green:#4FC08D; --amber:#E0A23C; --coral:#E8705F;
+    color-scheme:dark;
+  }
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  background:var(--bg); color:var(--ink);
+  font-family:"Bricolage Grotesque",system-ui,-apple-system,"Segoe UI",sans-serif;
+  line-height:1.5; min-height:100vh;
+}
+.wrap{max-width:860px; margin:0 auto; padding:28px 18px 48px}
+h1{font-size:1.7rem; line-height:1.15; margin:0 0 18px; font-weight:800; letter-spacing:-.01em}
+
+.conn{display:flex; flex-wrap:wrap; gap:8px 28px; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px 18px; margin-bottom:18px}
+.conn span{display:flex; align-items:center; gap:8px; font-size:.95rem}
+.dot{width:10px; height:10px; border-radius:50%; background:var(--mute); flex:none}
+.dot.ok{background:var(--green)} .dot.bad{background:var(--coral)} .dot.wait{background:var(--amber)}
+
+.grid{display:grid; grid-template-columns:repeat(3,1fr); gap:18px}
+@media (max-width:720px){.grid{grid-template-columns:1fr}}
+.card{background:var(--card); border:1px solid var(--line); border-radius:14px; padding:22px}
+.lbl{color:var(--mute); font-size:.95rem}
+.val{font-size:3.2rem; font-weight:800; line-height:1.1; letter-spacing:-.02em; margin-top:6px}
+.val small{font-size:1rem; font-weight:600; color:var(--mute); margin-left:4px; letter-spacing:0}
+.meta{margin-top:16px; color:var(--mute); font-size:.85rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Monitoring Kualitas Air</h1>
+
+  <div class="conn" aria-live="polite">
+    <span><i class="dot wait" id="dotBroker"></i><b id="txtBroker">Broker: menyambung…</b></span>
+    <span><i class="dot" id="dotDev"></i><b id="txtDev">ESP32: menunggu data</b></span>
+  </div>
+
+  <main class="grid">
+    <section class="card">
+      <div class="lbl">TDS</div>
+      <div class="val"><span id="tds">--</span><small>ppm</small></div>
+    </section>
+    <section class="card">
+      <div class="lbl">EC</div>
+      <div class="val"><span id="ec">--</span><small>µS/cm</small></div>
+    </section>
+    <section class="card">
+      <div class="lbl">Suhu air</div>
+      <div class="val"><span id="temp">--</span><small>°C</small></div>
+    </section>
+  </main>
+
+  <p class="meta" id="meta">Belum ada data masuk.</p>
+</div>
+
+<script>
+// ==========================================
+// KONFIGURASI (isi sesuai deployment EMQX Anda)
+// ==========================================
+const CONFIG = {
+  url:      "wss://xxxxxxxx.ala.asia-southeast1.emqxsl.com:8084/mqtt",
+  username: "dashboard",
+  password: "PASSWORD_DASHBOARD",
+  topicData:   "portal/tol/data",
+  topicStatus: "portal/tol/status"
+};
+
+const $ = id => document.getElementById(id);
+let lastData = 0;
+
+function setBroker(txt, cls){
+  $("txtBroker").textContent = "Broker: " + txt;
+  $("dotBroker").className = "dot " + cls;
+}
+function setDevice(txt, cls){
+  $("txtDev").textContent = "ESP32: " + txt;
+  $("dotDev").className = "dot " + cls;
+}
+
+function update(d){
+  const tds = Number(d.tds), ec = Number(d.ec), temp = Number(d.temp);
+  if ([tds, ec, temp].some(Number.isNaN)) return;
+  lastData = Date.now();
+  $("tds").textContent  = tds.toFixed(0);
+  $("ec").textContent   = ec.toFixed(1);
+  $("temp").textContent = temp.toFixed(1);
+}
+
+const client = mqtt.connect(CONFIG.url, {
+  clientId: "web-" + Math.random().toString(16).slice(2, 10),
+  username: CONFIG.username,
+  password: CONFIG.password,
+  reconnectPeriod: 3000,
+  connectTimeout: 8000,
+  clean: true
+});
+
+client.on("connect", () => {
+  setBroker("terhubung", "ok");
+  client.subscribe([CONFIG.topicData, CONFIG.topicStatus]);
+});
+client.on("reconnect", () => setBroker("menyambung ulang…", "wait"));
+client.on("close", () => setBroker("terputus", "bad"));
+client.on("error", () => setBroker("gagal terhubung (cek akun dan alamat)", "bad"));
+
+client.on("message", (topic, payload) => {
+  const s = payload.toString();
+  if (topic === CONFIG.topicStatus) {
+    if (s === "online") setDevice("online", "ok");
+    else if (s === "offline") setDevice("offline", "bad");
+    else if (s === "sensor_error") setDevice("sensor suhu error", "bad");
+    return;
+  }
+  try { update(JSON.parse(s)); } catch (e) {}
+});
+
+setInterval(() => {
+  if (!lastData) return;
+  const s = Math.round((Date.now() - lastData) / 1000);
+  $("meta").textContent = s < 5 ? "Data terbaru baru saja diterima."
+    : "Data terakhir diterima " + s + " detik lalu.";
+}, 1000);
+</script>
+</body>
+</html>
